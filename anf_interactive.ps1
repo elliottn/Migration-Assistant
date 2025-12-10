@@ -473,6 +473,14 @@ function Invoke-AnfSetupWizard {
     }
 
     Write-Host "" 
+    Write-Host "ONTAP credentials" -ForegroundColor White
+    Write-Host "Provide ONTAP admin credentials for automated peering." -ForegroundColor Gray
+    Write-Host "" 
+    $s.ontap_username = Read-Field "ONTAP admin username" $s.ontap_username -Required
+    $ontapPasswordSecure = Read-Host "ONTAP admin password" -AsSecureString
+    $s.ontap_password = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ontapPasswordSecure))
+
+    Write-Host "" 
     Write-Host "Replication settings" -ForegroundColor White
     Write-Host "Common schedules are Hourly, Daily, or Weekly. This controls how often ONTAP updates the replication." -ForegroundColor Gray
     while ($true) {
@@ -561,6 +569,174 @@ function Get-AnfAuthToken {
     } catch { }
 
     return $Script:AuthToken
+}
+
+function Get-OntapAuthHeader {
+    param([pscustomobject]$ConfigObject)
+
+    $s = $ConfigObject.Secrets
+
+    $username = $s.ontap_username
+    $password = $s.ontap_password
+
+    if (-not $username -or -not $password) {
+        throw "Missing ontap_username or ontap_password in config."
+    }
+
+    $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$username`:$password"))
+    return @{ Authorization = "Basic $auth" }
+}
+
+function Invoke-OntapApi {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [pscustomobject]$ConfigObject,
+        [Parameter(Mandatory)] [ValidateSet('GET','POST','PUT','PATCH','DELETE')] [string]$Method,
+        [Parameter(Mandatory)] [string]$Endpoint,
+        [Parameter()] [object]$Body,
+        [Parameter()] [string]$Description = ''
+    )
+
+    $v = $ConfigObject.Variables
+
+    $baseUrl = "https://$($v.source_hostname)"
+    $uri = $baseUrl + $Endpoint
+
+    $headers = Get-OntapAuthHeader -ConfigObject $ConfigObject
+
+    Write-Host "" 
+    Write-Host "=== ONTAP API Call: $Method $uri ===" -ForegroundColor DarkCyan
+    if ($Description) {
+        Write-Host "Description: $Description" -ForegroundColor Gray
+    }
+
+    $bodyJson = $null
+    if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {
+        $bodyJson = $Body | ConvertTo-Json -Depth 10
+        Write-Host "Request Body:" -ForegroundColor Gray
+        Write-Host $bodyJson
+    }
+
+    Write-Log -Message "ONTAP API $Method $uri" -Level 'API'
+
+    try {
+        if ($bodyJson) {
+            $resp = Invoke-WebRequest -Method $Method -Uri $uri -Headers $headers -Body $bodyJson -ContentType 'application/json' -SkipHttpErrorCheck
+        } else {
+            $resp = Invoke-WebRequest -Method $Method -Uri $uri -Headers $headers -SkipHttpErrorCheck
+        }
+
+        $status = [int]$resp.StatusCode
+        Write-Host "Status Code: $status" -ForegroundColor Gray
+
+        if ($status -ge 200 -and $status -lt 300) {
+            Write-Success "Request completed with status $status"
+        } else {
+            Write-Warn "Unexpected HTTP status code: $status"
+        }
+
+        if ($resp.Content) {
+            try {
+                $parsed = $resp.Content | ConvertFrom-Json
+                Write-Host "Response (JSON):" -ForegroundColor Gray
+                $parsed | ConvertTo-Json -Depth 10 | Out-Host
+                return $parsed
+            } catch {
+                Write-Host "Response (raw):" -ForegroundColor Gray
+                Write-Host $resp.Content
+                return $resp.Content
+            }
+        } else {
+            Write-Host "(Empty response body)" -ForegroundColor DarkYellow
+            return $null
+        }
+    }
+    catch {
+        Write-ErrorStyled "ONTAP API call failed: $($_.Exception.Message)"
+        throw
+    }
+}
+
+function Invoke-OntapClusterPeer {
+    param([pscustomobject]$ConfigObject, [object]$AzureProperties)
+
+    $passphrase = $AzureProperties.passphrase
+    $clusterCommand = $AzureProperties.clusterPeeringCommand
+
+    if (-not $passphrase -or -not $clusterCommand) {
+        Write-ErrorStyled "Missing passphrase or cluster peering command in Azure response."
+        return $false
+    }
+
+    $match = [regex]::Match($clusterCommand, '-peer-cluster-name\s+(\S+)')
+    if (-not $match.Success) {
+        Write-ErrorStyled "Could not extract peer cluster name from command."
+        return $false
+    }
+    $peerClusterName = $match.Groups[1].Value
+    $Script:PeerClusterName = $peerClusterName
+
+    $v = $ConfigObject.Variables
+
+    $body = @{
+        name = $peerClusterName
+        'peer-addresses' = $v.source_peer_addresses
+        'encryption-protocol' = 'tls-psk'
+        passphrase = $passphrase
+    }
+
+    try {
+        $result = Invoke-OntapApi -ConfigObject $ConfigObject -Method 'POST' -Endpoint '/api/cluster/peers' -Body $body -Description "Create cluster peer relationship"
+        Write-Success "Cluster peer created successfully."
+        return $true
+    } catch {
+        Write-ErrorStyled "Failed to create cluster peer: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Invoke-OntapSvmPeer {
+    param([pscustomobject]$ConfigObject, [object]$AzureProperties)
+
+    $svmCommand = $AzureProperties.svmPeeringCommand
+    if (-not $svmCommand) {
+        Write-ErrorStyled "No SVM peering command in Azure response."
+        return $false
+    }
+
+    $match = [regex]::Match($svmCommand, '-destination-path\s+(\w+):(\w+)')
+    if (-not $match.Success) {
+        Write-ErrorStyled "Could not parse destination path from SVM command."
+        return $false
+    }
+    $peerSvmName = $match.Groups[1].Value
+
+    $peerClusterName = $Script:PeerClusterName
+    if (-not $peerClusterName) {
+        Write-ErrorStyled "Peer cluster name not set from cluster peer."
+        return $false
+    }
+
+    $v = $ConfigObject.Variables
+
+    $body = @{
+        svm = @{ name = $v.source_svm_name }
+        peer = @{
+            svm = @{ name = $peerSvmName }
+            cluster = @{ name = $peerClusterName }
+        }
+        applications = @("snapmirror")
+    }
+
+    try {
+        $result = Invoke-OntapApi -ConfigObject $ConfigObject -Method 'POST' -Endpoint '/api/svm/peers' -Body $body -Description "Create SVM peer relationship"
+        Write-Success "SVM peer created successfully."
+        $Script:MigrationSyncStarted = $true
+        return $true
+    } catch {
+        Write-ErrorStyled "Failed to create SVM peer: $($_.Exception.Message)"
+        return $false
+    }
 }
 
 function Invoke-AnfAuthTokenStep {
@@ -1124,7 +1300,11 @@ function Monitor-AnfAsyncOperation {
     Write-Host "Final Async Response Data:" -ForegroundColor Cyan
     $finalObject | ConvertTo-Json -Depth 20 | Out-Host
 
-    Show-AnfPeeringInstructions -ConfigObject $ConfigObject -AsyncProperties $finalObject.properties
+    if ($StepName -eq "peer_request") {
+        Invoke-OntapClusterPeer -ConfigObject $ConfigObject -AzureProperties $finalObject.properties
+    } elseif ($StepName -eq "authorize_replication") {
+        Invoke-OntapSvmPeer -ConfigObject $ConfigObject -AzureProperties $finalObject.properties
+    }
 
     return $finalObject
 }

@@ -110,6 +110,8 @@ Your subnet must be delegated to Azure NetApp Files:
 - ✅ **Intercluster LIFs** - Configured and reachable from Azure
 - ✅ **Source volume** - Existing volume to migrate
 - ✅ **SnapMirror license** - Required for replication
+- ✅ **REST API enabled** - ONTAP REST API must be accessible (enabled by default in ONTAP 9.6+)
+- ✅ **ONTAP admin credentials** - Username and password for automated peering
 
 ### Required ONTAP Information
 
@@ -121,6 +123,8 @@ You'll need to collect the following from your ONTAP system:
 | SVM Name | `volume show` | svm_production |
 | Volume Name | `volume show` | vol_data_01 |
 | LIF IP Addresses | `network interface show -vserver <SVM> -fields address` | 10.100.1.10, 10.100.1.11 |
+| Admin Username | N/A | admin |
+| Admin Password | N/A | your-ontap-password |
 
 ## 📋 Configuration Information Needed
 

@@ -1,6 +1,8 @@
 {
   "secrets": {
-    "azure_app_secret": "REPLACE-WITH-YOUR-SERVICE-PRINCIPAL-SECRET"
+    "azure_app_secret": "REPLACE-WITH-YOUR-SERVICE-PRINCIPAL-SECRET",
+    "ontap_username": "admin",
+    "ontap_password": "REPLACE-WITH-YOUR-ONTAP-ADMIN-PASSWORD"
   },
   "variables": {
     "azure_api_base_url": "https://management.azure.com",
