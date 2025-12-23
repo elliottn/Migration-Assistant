@@ -660,15 +660,30 @@ function Invoke-OntapApi {
 function Invoke-OntapClusterPeer {
     param([pscustomobject]$ConfigObject, [object]$AzureProperties)
 
-    # Extract passphrase and remote IP addresses from Azure properties
+    # Extract passphrase from Azure properties
     $passphrase = $AzureProperties.passphrase
-    $remoteIpAddresses = $AzureProperties.remote.ip_addresses
+    $clusterCommand = $AzureProperties.clusterPeeringCommand
 
-    $v = $ConfigObject.Variables
+    if (-not $clusterCommand) {
+        Write-ErrorStyled "No cluster peering command in Azure response."
+        return $false
+    }
+
+    # Parse peer-addrs from the cluster command
+    $match = [regex]::Match($clusterCommand, '-peer-addrs\s+([^-\s]+)')
+    if (-not $match.Success) {
+        Write-ErrorStyled "Could not parse peer-addrs from cluster command."
+        return $false
+    }
+
+    $peerAddrs = $match.Groups[1].Value
+    $remoteIpAddresses = $peerAddrs -split ',' | ForEach-Object { $_.Trim() }
+
+    # $v = $ConfigObject.Variables
 
     $body = @{
         authentication = @{
-            passphrase= $passphrase
+            passphrase = $passphrase
         }
         remote = @{
             ip_addresses = $remoteIpAddresses
