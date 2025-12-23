@@ -660,29 +660,22 @@ function Invoke-OntapApi {
 function Invoke-OntapClusterPeer {
     param([pscustomobject]$ConfigObject, [object]$AzureProperties)
 
+    # Extract passphrase and remote IP addresses from Azure properties
     $passphrase = $AzureProperties.passphrase
-    $clusterCommand = $AzureProperties.clusterPeeringCommand
-
-    if (-not $passphrase -or -not $clusterCommand) {
-        Write-ErrorStyled "Missing passphrase or cluster peering command in Azure response."
-        return $false
-    }
-
-    $match = [regex]::Match($clusterCommand, '-peer-cluster-name\s+(\S+)')
-    if (-not $match.Success) {
-        Write-ErrorStyled "Could not extract peer cluster name from command."
-        return $false
-    }
-    $peerClusterName = $match.Groups[1].Value
-    $Script:PeerClusterName = $peerClusterName
+    $remoteIpAddresses = $AzureProperties.remote.ip_addresses
 
     $v = $ConfigObject.Variables
 
     $body = @{
-        name = $peerClusterName
-        'peer-addresses' = $v.source_peer_addresses
-        'encryption-protocol' = 'tls-psk'
-        passphrase = $passphrase
+        authentication = @{
+            passphrase= $passphrase
+        }
+        remote = @{
+            ip_addresses = $remoteIpAddresses
+        }
+        encryption = @{
+            proposed = 'tls-psk'
+        }
     }
 
     try {
@@ -1458,9 +1451,9 @@ function Show-MainMenu {
         switch ($choice) {
             '1' { Invoke-AnfShowEditConfig -ConfigObject $ConfigObject }
             '2' { Invoke-AnfAuthTokenStep -ConfigObject $ConfigObject }
-            '3' { Invoke-AnfPeeringWorkflow -ConfigObject $ConfigObject }
-            '4' { Invoke-AnfBreakWorkflow  -ConfigObject $ConfigObject }
-            '5' { Invoke-AnfMonitorWorkflow -ConfigObject $ConfigObject }
+            '3' { Invoke-AnfPeeringWorkflow -ConfigObject $configObject }
+            '4' { Invoke-AnfBreakWorkflow  -ConfigObject $configObject }
+            '5' { Invoke-AnfMonitorWorkflow -ConfigObject $configObject }
             '6' { Invoke-AnfDiagnoseConfig -ConfigPath $ConfigObject.Path }
             '7' { Show-Help }
             '0' { break }
