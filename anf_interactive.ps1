@@ -706,43 +706,57 @@ function Invoke-OntapClusterPeer {
 function Invoke-OntapSvmPeer {
     param([pscustomobject]$ConfigObject, [object]$AzureProperties)
 
-    $svmCommand = $AzureProperties.svmPeeringCommand
+    $svmCommand = $AzureProperties.SvmPeeringCommand
     if (-not $svmCommand) {
         Write-ErrorStyled "No SVM peering command in Azure response."
         return $false
     }
 
-    $match = [regex]::Match($svmCommand, '-destination-path\s+(\w+):(\w+)')
+    # Parse the peer SVM name from the command
+    $match = [regex]::Match($svmCommand, '-peer-vserver\s+(\S+)')
     if (-not $match.Success) {
-        Write-ErrorStyled "Could not parse destination path from SVM command."
+        Write-ErrorStyled "Could not parse peer SVM name from SVM command."
         return $false
     }
     $peerSvmName = $match.Groups[1].Value
 
-    $peerClusterName = $Script:PeerClusterName
-    if (-not $peerClusterName) {
-        Write-ErrorStyled "Peer cluster name not set from cluster peer."
+    Write-Info "Parsed peer SVM name: $peerSvmName"
+
+    # Query pending SVM peers
+    try {
+        $pendingPeers = Invoke-OntapApi -ConfigObject $ConfigObject -Method 'GET' -Endpoint '/api/svm/peers?state=pending' -Description "Query pending SVM peers"
+    } catch {
+        Write-ErrorStyled "Failed to query pending SVM peers: $($_.Exception.Message)"
         return $false
     }
 
-    $v = $ConfigObject.Variables
+    if (-not $pendingPeers -or -not $pendingPeers.records) {
+        Write-ErrorStyled "No pending SVM peers found."
+        return $false
+    }
 
+    # Find the peer with matching name
+    $peerRecord = $pendingPeers.records | Where-Object { $_.name -eq $peerSvmName }
+    if (-not $peerRecord) {
+        Write-ErrorStyled "No pending SVM peer found with name '$peerSvmName'."
+        return $false
+    }
+
+    $peerUuid = $peerRecord.uuid
+    Write-Info "Found pending SVM peer UUID: $peerUuid"
+
+    # Accept the peer by patching to "peered"
     $body = @{
-        svm = @{ name = $v.source_svm_name }
-        peer = @{
-            svm = @{ name = $peerSvmName }
-            cluster = @{ name = $peerClusterName }
-        }
-        applications = @("snapmirror")
+        state = "peered"
     }
 
     try {
-        $result = Invoke-OntapApi -ConfigObject $ConfigObject -Method 'POST' -Endpoint '/api/svm/peers' -Body $body -Description "Create SVM peer relationship"
-        Write-Success "SVM peer created successfully."
+        $result = Invoke-OntapApi -ConfigObject $ConfigObject -Method 'PATCH' -Endpoint "/api/svm/peers/$peerUuid" -Body $body -Description "Accept SVM peer relationship"
+        Write-Success "SVM peer accepted successfully."
         $Script:MigrationSyncStarted = $true
         return $true
     } catch {
-        Write-ErrorStyled "Failed to create SVM peer: $($_.Exception.Message)"
+        Write-ErrorStyled "Failed to accept SVM peer: $($_.Exception.Message)"
         return $false
     }
 }
